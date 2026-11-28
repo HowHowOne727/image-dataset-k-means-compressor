@@ -1,6 +1,6 @@
 import numpy as np
 import numba
-from typing import Iterable
+from typing import Iterable, Callable
 
 class KMeans:
     def __init__(
@@ -14,7 +14,12 @@ class KMeans:
         self._vec_squared = np.zeros((catagories), dtype=np.float64)    # cache for calculating distances
         self._inited_steps = 0
 
+        # ema training parameters
+        self.ema_vec = np.zeros((catagories, d_vector), dtype=np.float64)
+        self.ema_vec_cnt = np.full((catagories), 1e-10, dtype=np.float64)
+
     def init_vec_step(self, data: np.ndarray[tuple[int, int]]) -> bool:
+        """ should call this \"catagories\" times or until this return False. """
         if self._inited_steps >= self.catagories:
             return False
         if data.shape[1] != self.d_vector:
@@ -28,10 +33,24 @@ class KMeans:
             rand_seed=np.random.randint(0, 2**31-1)
         )
         self._inited_steps += 1
+
+        # end of initialize vec. initializing ema parameters
+        if self._inited_steps == self.catagories:
+            self.ema_vec = self.vec * self.ema_vec_cnt[:, None]
         return True
 
-    def mini_batch_train_step(self, data: np.ndarray[tuple[int, int]]):
-        self.vec, self._vec_squared = k_means_step(data, self.vec, self._vec_squared)
+    def mini_batch_train_step(self, data: np.ndarray[tuple[int, int]], gamma: float):
+        """ `alpha` should be [0, 1], gamma = 1 means no updating """
+        assert gamma <= 1 and gamma >= 0, f"gamma should be [0, 1], got {gamma}"
+        self.vec = k_means_step(
+            data=data,
+            vec=self.vec,
+            vec_squared=self._vec_squared,
+            ema_vec=self.ema_vec,
+            ema_vec_cnt=self.ema_vec_cnt,
+            gamma=gamma
+        )
+        self._vec_squared = square_sum(self.vec)
 
     def predict(self, x: np.ndarray | list[np.ndarray]):
         if isinstance(x, list):
@@ -87,11 +106,17 @@ class KMeansStack:
                     data_iter = iter(datas)
                     data = next(data_iter)
                 target = self.get_curr_target(data)
-                self.curr_k_meanses[-1].mini_batch_train_step(target)
+                self.curr_k_meanses[-1].init_vec_step(target)
                 print(f"\033[2K\rcandidate: {i+1}/{self.n_init}, {s+1}/{self.catagories}", end='')
-        print("\ndone.")
+        print("")
 
-    def train_layer(self, datas: Iterable[np.ndarray[tuple[int, int]]], steps: int):
+    def train_layer(self, datas: Iterable[np.ndarray[tuple[int, int]]], steps: int, alpha_getter: Callable[[int], float]):
+        """
+        Args:
+            alpha_getter:
+                `alpha_getter(curr_step: int) -> float` should returns the alpha by the given step.\n
+                alpha: the greater the faster the update will be.
+        """
         data_iter = iter(datas)
         for i in range(self.n_init):
             for s in range(steps):
@@ -102,21 +127,24 @@ class KMeansStack:
                     data_iter = iter(datas)
                     data = next(data_iter)
                 target = self.get_curr_target(data)
-                self.curr_k_meanses[i].mini_batch_train_step(target)
-        print("\ndone.")
+                gamma = 1 - alpha_getter(s)
+                self.curr_k_meanses[i].mini_batch_train_step(target, gamma)
+        print("")
 
     def valid_layer(self, datas: Iterable[np.ndarray[tuple[int, int]]]):
         """ Note that the `datas` here cannot be infinitive iter. """
         losses = np.zeros((self.n_init), dtype=np.float64)
         num_datas = 0
+        n_elements = 0
         for data in datas:
             num_datas += 1
-            print(f"\033[2K\rdatas: {num_datas}, losses: {losses}", end='\r')
             target = self.get_curr_target(data)
+            n_elements += data.shape[0] * data.shape[1]
             for i in range(self.n_init):
                 idx = self.curr_k_meanses[i].predict(target)
                 # squared distance to target as the loss
-                losses[i] += np.sum((target - self.curr_k_meanses[i].vec[idx]).astype(np.float64) ** 2)
+                losses[i] += squared_distance_sum(target, self.curr_k_meanses[i].vec, idx)
+            print(f"\033[2K\rdatas: {num_datas}, mse_losses: {losses / n_elements}", end='\r')
         min_loss = np.inf
         min_idx = 0
         for i in range(self.n_init):
@@ -188,27 +216,36 @@ def k_meanspp_init_step(
 def k_means_step(
     data: np.ndarray[tuple[int, int]],
     vec: np.ndarray[tuple[int, int], np.dtype[np.float32]],
-    vec_squared: np.ndarray[tuple[int], np.dtype[np.float64]]
-) -> tuple[np.ndarray[tuple[int, int], np.dtype[np.float32]], np.ndarray[tuple[int], np.dtype[np.float64]]]:
+    vec_squared: np.ndarray[tuple[int], np.dtype[np.float64]],
+    ema_vec: np.ndarray[tuple[int, int], np.dtype[np.float64]],
+    ema_vec_cnt: np.ndarray[tuple[int], np.dtype[np.float64]],
+    gamma: float
+) -> np.ndarray[tuple[int, int], np.dtype[np.float32]]:
+    """ this will inplace update `ema_vec` and `ema_vec_cnt` """
     n = data.shape[0]
     d = data.shape[1]
     c = vec.shape[0]
 
     min_idx = k_means_predict(data, vec, vec_squared)
 
-    new_vec_cnt = np.zeros((c), dtype=np.int32)
+    new_vec_cnt = np.zeros((c), dtype=np.float64)
     new_vec = np.zeros((c, d), dtype=np.float64)
     for i in range(n):
         new_vec_cnt[min_idx[i]] += 1
         new_vec[min_idx[i]] += data[i]
 
     for i in numba.prange(c):
-        if new_vec_cnt[i] != 0:
-            new_vec[i] /= new_vec_cnt[i]
-        else:
-            new_vec[i] = vec[i]
+        ema_vec_cnt[i] *= gamma
+        ema_vec_cnt[i] += (1 - gamma) * new_vec_cnt[i]
 
-    return new_vec.astype(np.float32), square_sum(new_vec)
+        ema_vec[i] *= gamma
+        ema_vec[i] += (1 - gamma) * new_vec[i]
+
+    for i in numba.prange(c):
+        for k in range(d):
+            new_vec[i][k] = ema_vec[i][k] / ema_vec_cnt[i]  # directly use new_vec to reduce one allocation
+
+    return new_vec.astype(np.float32)
 
 @numba.njit(parallel=True)
 def k_means_predict(
@@ -232,3 +269,18 @@ def k_means_predict(
                 min_val = curr_dis
                 min_idx[i] = j
     return min_idx
+
+@numba.njit(parallel=True)
+def squared_distance_sum(
+    data: np.ndarray[tuple[int, int]],
+    vec: np.ndarray[tuple[int, int]],
+    idx: np.ndarray[tuple[int], np.dtype[np.int32]]
+) -> float:
+    n, d = data.shape
+    loss = np.zeros((n), dtype=np.float64)
+
+    for i in numba.prange(n):
+        for k in range(d):
+            loss[i] += float(data[i][k] - vec[idx[i]][k]) ** 2
+
+    return np.sum(loss)
