@@ -13,7 +13,7 @@ class KMeansTrainConfig:
     img2vec_side_len: int = field(default=8)
     init_batch_size: int = field(default=32768)     # batch size used when initializing
     train_batch_size: int = field(default=32768)    # batch size used when training
-    valid_batch_size: int = field(default=131072)   # batch size used when validing, this won't affect the result.
+    valid_batch_size: int = field(default=131072)   # batch size used when validating, this won't affect the result.
     catagories: int = field(default=256)    # all layers share the same number of catagories
     layers: int = field(default=16)         # layers for residual k-meanses
     n_init: int = field(default=4)
@@ -58,24 +58,20 @@ class KMeansTrainer:
             while True:
                 yield self.dataloader.get()
         def valid_datas():
-            i = 0
-            for data in self.dataloader.iter_once():
-                yield data
-                i += 1
-                if i >= self.config.valid_steps:
-                    break
+            for _ in range(self.config.valid_steps):
+                yield self.dataloader.get()
 
         for l in range(self.config.layers):
             print(f"Training layer {l}")
 
-            #print("initializing")
+            # initializing
             self.dataloader.set_batch_size(self.config.init_batch_size)
             self.k_means_stack.init_layer(datas())
             
-            #print("training")
+            # training
             self.dataloader.set_batch_size(self.config.train_batch_size)
             self.k_means_stack.train_layer(datas(), self.config.train_steps, self.alpha_getter)
 
-            #print("validing")
+            # validating
             self.dataloader.set_batch_size(self.config.valid_batch_size)
             self.k_means_stack.valid_layer(valid_datas())

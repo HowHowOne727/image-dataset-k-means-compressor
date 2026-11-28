@@ -11,22 +11,22 @@ import pyarrow.parquet
 from .img_transform import pixel_unshuffle
 
 class ShuffleBuffer[T]:
-    def __init__(self, capable: int) -> None:
-        self.capable = capable
+    def __init__(self, capacity: int) -> None:
+        self.capacity = capacity
         self.size = 0
-        self._idx: list[int] = [i for i in range(capable)]
-        self._data: list[T | None] = [None for _ in range(capable)]
+        self._idx: list[int] = [i for i in range(capacity)]
+        self._data: list[T | None] = [None for _ in range(capacity)]
 
     def __len__(self) -> int:
         return self.size
 
     def full(self) -> bool:
-        return self.size == self.capable
+        return self.size == self.capacity
     
     def push(self, item: T) -> bool:
-        if self.size >= self.capable:
+        if self.size >= self.capacity:
             return False
-        i = random.randint(self.size, self.capable - 1)
+        i = random.randint(self.size, self.capacity - 1)
         self._idx[i], self._idx[self.size] = self._idx[self.size], self._idx[i]
         self._data[self._idx[self.size]] = item
         self.size += 1
@@ -118,11 +118,9 @@ class Img2VecDataloader:
         for img in self.raw_img_loader.iter(infinite_iter=False):
             self._img2vec(img, vec_buffer)
             while len(vec_buffer) >= self._batch_size:
-                yield np.stack(vec_buffer[len(vec_buffer) - self._batch_size : ], axis=0)
-                for _ in range(self._batch_size):
-                    vec_buffer.pop()
+                yield np.stack(vec_buffer[-self._batch_size : ], axis=0)
+                del vec_buffer[-self._batch_size : ]
         while vec_buffer:
             curr_batch_size = min(self._batch_size, len(vec_buffer))
-            yield np.stack(vec_buffer[len(vec_buffer) - curr_batch_size : ], axis=0)
-            for _ in range(curr_batch_size):
-                vec_buffer.pop()
+            yield np.stack(vec_buffer[-curr_batch_size : ], axis=0)
+            del vec_buffer[-curr_batch_size : ]

@@ -5,22 +5,22 @@ from typing import Iterable, Callable
 class KMeans:
     def __init__(
         self,
-        catagories: int,
+        categories: int,
         d_vector: int
     ) -> None:
-        self.catagories = catagories
+        self.categories = categories
         self.d_vector = d_vector
-        self.vec: np.ndarray[tuple[int, int], np.dtype[np.float32]] = np.zeros((catagories, d_vector), dtype=np.float32)
-        self._vec_squared = np.zeros((catagories), dtype=np.float64)    # cache for calculating distances
+        self.vec: np.ndarray[tuple[int, int], np.dtype[np.float32]] = np.zeros((categories, d_vector), dtype=np.float32)
+        self._vec_squared = np.zeros((categories), dtype=np.float64)    # cache for calculating distances
         self._inited_steps = 0
 
         # ema training parameters
-        self.ema_vec = np.zeros((catagories, d_vector), dtype=np.float64)
-        self.ema_vec_cnt = np.full((catagories), 1e-10, dtype=np.float64)
+        self.ema_vec = np.zeros((categories, d_vector), dtype=np.float64)
+        self.ema_vec_cnt = np.full((categories), 1e-10, dtype=np.float64)
 
     def init_vec_step(self, data: np.ndarray[tuple[int, int]]) -> bool:
-        """ should call this \"catagories\" times or until this return False. """
-        if self._inited_steps >= self.catagories:
+        """ should call this \"categories\" times or until this return False. """
+        if self._inited_steps >= self.categories:
             return False
         if data.shape[1] != self.d_vector:
             raise ValueError("")
@@ -35,12 +35,12 @@ class KMeans:
         self._inited_steps += 1
 
         # end of initialize vec. initializing ema parameters
-        if self._inited_steps == self.catagories:
+        if self._inited_steps == self.categories:
             self.ema_vec = self.vec * self.ema_vec_cnt[:, None]
         return True
 
     def mini_batch_train_step(self, data: np.ndarray[tuple[int, int]], gamma: float):
-        """ `alpha` should be [0, 1], gamma = 1 means no updating """
+        """ `gamma` should be [0, 1], gamma = 1 means no updating """
         assert gamma <= 1 and gamma >= 0, f"gamma should be [0, 1], got {gamma}"
         self.vec = k_means_step(
             data=data,
@@ -68,11 +68,11 @@ class KMeans:
 class KMeansStack:
     def __init__(
         self,
-        catagories: int,
+        categories: int,
         d_vector: int,
         n_init: int
     ) -> None:
-        self.catagories = catagories
+        self.categories = categories
         self.d_vector = d_vector
         self.n_init = n_init
         self.k_means: list[KMeans] = []
@@ -98,8 +98,8 @@ class KMeansStack:
         self.curr_k_meanses: list[KMeans] = []
         data_iter = iter(datas)
         for i in range(self.n_init):
-            self.curr_k_meanses.append(KMeans(self.catagories, self.d_vector))
-            for s in range(self.catagories):
+            self.curr_k_meanses.append(KMeans(self.categories, self.d_vector))
+            for s in range(self.categories):
                 try:
                     data = next(data_iter)
                 except StopIteration:   # reset iterator
@@ -107,7 +107,7 @@ class KMeansStack:
                     data = next(data_iter)
                 target = self.get_curr_target(data)
                 self.curr_k_meanses[-1].init_vec_step(target)
-                print(f"\033[2K\rcandidate: {i+1}/{self.n_init}, {s+1}/{self.catagories}", end='')
+                print(f"\033[2K\rcandidate: {i+1}/{self.n_init}, {s+1}/{self.categories}", end='')
         print("")
 
     def train_layer(self, datas: Iterable[np.ndarray[tuple[int, int]]], steps: int, alpha_getter: Callable[[int], float]):
@@ -132,7 +132,7 @@ class KMeansStack:
         print("")
 
     def valid_layer(self, datas: Iterable[np.ndarray[tuple[int, int]]]):
-        """ Note that the `datas` here cannot be infinitive iter. """
+        """ Note that the `datas` here cannot be infinite iter. """
         losses = np.zeros((self.n_init), dtype=np.float64)
         num_datas = 0
         n_elements = 0
@@ -144,7 +144,7 @@ class KMeansStack:
                 idx = self.curr_k_meanses[i].predict(target)
                 # squared distance to target as the loss
                 losses[i] += squared_distance_sum(target, self.curr_k_meanses[i].vec, idx)
-            print(f"\033[2K\rdatas: {num_datas}, mse_losses: {losses / n_elements}", end='\r')
+            print(f"\033[2K\rdatas: {num_datas}, mse_losses: {losses / n_elements}", end='')
         min_loss = np.inf
         min_idx = 0
         for i in range(self.n_init):
@@ -193,7 +193,7 @@ def k_meanspp_init_step(
 
     if curr_step == 0:
         vec[curr_step] = data[np.random.randint(0, n)]
-        for i in range(c):
+        for i in range(d):
             vec_squared[curr_step] += float(vec[curr_step][i]) ** 2
         return  # pruning here if curr_step is 0
 
@@ -207,8 +207,8 @@ def k_meanspp_init_step(
             dis = max(dis, 0.0)
             nearest_dis_squared[i] = min(nearest_dis_squared[i], dis)
 
-    choosed_idx = weighted_sample(nearest_dis_squared / np.sum(nearest_dis_squared))
-    vec[curr_step] = data[choosed_idx]
+    chosen_idx = weighted_sample(nearest_dis_squared / np.sum(nearest_dis_squared))
+    vec[curr_step] = data[chosen_idx]
     for i in range(d):
         vec_squared[curr_step] += float(vec[curr_step][i]) ** 2
 
