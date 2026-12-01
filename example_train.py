@@ -10,7 +10,6 @@ if __name__ == "__main__":
         init_batch_size=128,
         train_batch_size=2048,
         valid_batch_size=16384,
-        n_init=1,
         train_steps=400,
         valid_steps=10,
         layers=32,

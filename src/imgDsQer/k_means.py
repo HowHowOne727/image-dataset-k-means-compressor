@@ -18,28 +18,51 @@ class KMeans:
         self.ema_vec = np.zeros((categories, d_vector), dtype=np.float64)
         self.ema_vec_cnt = np.full((categories), 1e-10, dtype=np.float64)
 
+    def _estimate_ema_vec (self, idx: int):
+        """here assume that new inited vector will have the average usage rate amount all other vectors"""
+        self.ema_vec_cnt[idx] = (np.sum(self.ema_vec_cnt) - self.ema_vec_cnt[idx]) / (self.categories - 1)
+        self.ema_vec[idx] = self.vec[idx] * self.ema_vec_cnt[idx]
+
     def init_vec_step(self, data: np.ndarray[tuple[int, int]]) -> bool:
-        """ should call this \"categories\" times or until this return False. """
+        """
+        should call this \"categories\" times or until this return False.\n
+        """
         if self._inited_steps >= self.categories:
             return False
         if data.shape[1] != self.d_vector:
             raise ValueError("")
 
+        curr_idx = self._inited_steps
+        self._inited_steps += 1
+
         k_meanspp_init_step(
             data=data,
             vec=self.vec,
             vec_squared=self._vec_squared,
-            curr_step=self._inited_steps,
+            curr_idx=curr_idx,
+            reset_mode=False,
             rand_seed=np.random.randint(0, 2**31-1)
         )
-        self._inited_steps += 1
-
-        # end of initialize vec. initializing ema parameters
-        if self._inited_steps == self.categories:
-            self.ema_vec = self.vec * self.ema_vec_cnt[:, None]
+        self._estimate_ema_vec (curr_idx)
         return True
 
-    def mini_batch_train_step(self, data: np.ndarray[tuple[int, int]], gamma: float):
+    def reset_vec(self, data: np.ndarray[tuple[int, int]], curr_idx: int) -> None:
+        if data.shape[1] != self.d_vector:
+            raise ValueError("")
+        if curr_idx < 0 or curr_idx >= self.categories:
+            raise ValueError(f"curr_idx should be [0, {self.categories}), got {curr_idx}")
+        
+        k_meanspp_init_step(
+            data=data,
+            vec=self.vec,
+            vec_squared=self._vec_squared,
+            curr_idx=curr_idx,
+            reset_mode=True,
+            rand_seed=np.random.randint(0, 2**31-1)
+        )
+        self._estimate_ema_vec (curr_idx)
+
+    def train_step(self, data: np.ndarray[tuple[int, int]], gamma: float) -> None:
         """ `gamma` should be [0, 1], gamma = 1 means no updating """
         assert gamma <= 1 and gamma >= 0, f"gamma should be [0, 1], got {gamma}"
         self.vec = k_means_step(
@@ -70,20 +93,15 @@ class KMeansStack:
         self,
         categories: int,
         d_vector: int,
-        n_init: int
     ) -> None:
         self.categories = categories
         self.d_vector = d_vector
-        self.n_init = n_init
         self.k_means: list[KMeans] = []
 
-    def get_curr_layers(self) -> int:
-        return len(self.k_means)
-
-    def fit_data(self, data: np.ndarray[tuple[int, int]]):
+    def fit_data(self, data: np.ndarray[tuple[int, int]], include_latest_layer: bool = True):
         curr_target = data
         result = np.zeros_like(data, dtype=np.float32)
-        for i in range(len(self.k_means)):
+        for i in range(len(self.k_means) - int(not include_latest_layer)):
             idx = self.k_means[i].predict(curr_target)
             curr_res = self.k_means[i].vec[idx]
             result += curr_res
@@ -91,23 +109,32 @@ class KMeansStack:
         return result
 
     def get_curr_target(self, data: np.ndarray[tuple[int, int]]):
-        return data - self.fit_data(data)
+        return data - self.fit_data(data, False)
+
+    def create_next_layer(self):
+        self.k_means.append(KMeans(self.categories, self.d_vector))
+
+    def init_layer_step(self, data: np.ndarray[tuple[int, int]]) -> bool:
+        """ return False if the layer initialization is complete """
+        target = self.get_curr_target(data)
+        return self.k_means[-1].init_vec_step(target)
+
+    def train_layer_step(self, data: np.ndarray[tuple[int, int]], alpha: float) -> None:
+        target = self.get_curr_target(data)
+        self.k_means[-1].train_step(target, 1 - alpha)
 
     def init_layer(self, datas: Iterable[np.ndarray[tuple[int, int]]]):
-        """ init `n_init` of `KMeans`"""
-        self.curr_k_meanses: list[KMeans] = []
+        """ init `n_init` of `KMeans` """
+        self.create_next_layer()
         data_iter = iter(datas)
-        for i in range(self.n_init):
-            self.curr_k_meanses.append(KMeans(self.categories, self.d_vector))
-            for s in range(self.categories):
-                try:
-                    data = next(data_iter)
-                except StopIteration:   # reset iterator
-                    data_iter = iter(datas)
-                    data = next(data_iter)
-                target = self.get_curr_target(data)
-                self.curr_k_meanses[-1].init_vec_step(target)
-                print(f"\033[2K\rcandidate: {i+1}/{self.n_init}, {s+1}/{self.categories}", end='')
+        for s in range(self.categories):
+            try:
+                data = next(data_iter)
+            except StopIteration:   # reset iterator
+                data_iter = iter(datas)
+                data = next(data_iter)
+            self.init_layer_step(data)
+            print(f"\033[2K\r{s+1}/{self.categories}", end='')
         print("")
 
     def train_layer(self, datas: Iterable[np.ndarray[tuple[int, int]]], steps: int, alpha_getter: Callable[[int], float]):
@@ -118,42 +145,15 @@ class KMeansStack:
                 alpha: the greater the faster the update will be.
         """
         data_iter = iter(datas)
-        for i in range(self.n_init):
-            for s in range(steps):
-                print(f"\033[2K\rnumber {i+1} candidate, steps: {s+1} / {steps}", end='')
-                try:
-                    data = next(data_iter)
-                except StopIteration:
-                    data_iter = iter(datas)
-                    data = next(data_iter)
-                target = self.get_curr_target(data)
-                gamma = 1 - alpha_getter(s)
-                self.curr_k_meanses[i].mini_batch_train_step(target, gamma)
+        for s in range(steps):
+            print(f"\033[2K\rsteps: {s+1} / {steps}", end='')
+            try:
+                data = next(data_iter)
+            except StopIteration:
+                data_iter = iter(datas)
+                data = next(data_iter)
+            self.train_layer_step(data, alpha_getter(s))
         print("")
-
-    def valid_layer(self, datas: Iterable[np.ndarray[tuple[int, int]]]):
-        """ Note that the `datas` here cannot be infinite iter. """
-        losses = np.zeros((self.n_init), dtype=np.float64)
-        num_datas = 0
-        n_elements = 0
-        for data in datas:
-            num_datas += 1
-            target = self.get_curr_target(data)
-            n_elements += data.shape[0] * data.shape[1]
-            for i in range(self.n_init):
-                idx = self.curr_k_meanses[i].predict(target)
-                # squared distance to target as the loss
-                losses[i] += squared_distance_sum(target, self.curr_k_meanses[i].vec, idx)
-            print(f"\033[2K\rdatas: {num_datas}, mse_losses: {losses / n_elements}", end='')
-        min_loss = np.inf
-        min_idx = 0
-        for i in range(self.n_init):
-            if losses[i] < min_loss:
-                min_loss = losses[i]
-                min_idx = i
-        self.k_means.append(self.curr_k_meanses[min_idx])
-        self.curr_k_meanses.clear()
-        print()
 
 
 @numba.njit
@@ -173,7 +173,7 @@ def square_sum(x: np.ndarray[tuple[int, int]]) -> np.ndarray[tuple[int], np.dtyp
     res = np.zeros((n), dtype=np.float64)
     for i in numba.prange(n):
         for j in range(d):
-            res[i] += float(x[i][j]) ** 2
+            res[i] += float(x[i, j]) ** 2
     return res
 
 @numba.njit(parallel=True)
@@ -181,26 +181,30 @@ def k_meanspp_init_step(
     data: np.ndarray[tuple[int, int]],
     vec: np.ndarray[tuple[int, int]],
     vec_squared: np.ndarray[tuple[int], np.dtype[np.float64]],
-    curr_step: int,
+    curr_idx: int,
+    reset_mode: bool,
     rand_seed: int
 ) -> None:
-    """k-means++ initialization step"""
+    """k-means++ initialization step, this will inplace update `vec_squared`"""
     n, d = data.shape
     c, d = vec.shape
     np.random.seed(rand_seed)
 
     data_squared = square_sum(data)
-
-    if curr_step == 0:
-        vec[curr_step] = data[np.random.randint(0, n)]
-        for i in range(d):
-            vec_squared[curr_step] += float(vec[curr_step][i]) ** 2
-        return  # pruning here if curr_step is 0
-
-    # curr_steps > 0
     nearest_dis_squared = np.full((n), np.inf, dtype=np.float64)
+    num_cnted_vec = c if reset_mode else curr_idx
+
+    if num_cnted_vec == 0:
+        vec[curr_idx] = data[np.random.randint(0, n)]
+        vec_squared[curr_idx] = 0
+        for k in range(d):
+            vec_squared[curr_idx] += float(vec[curr_idx, k]) ** 2
+        return
+
     for i in numba.prange(n):
-        for j in range(curr_step):
+        for j in range(num_cnted_vec):
+            if j == curr_idx:
+                continue
             dis = data_squared[i] + vec_squared[j]
             for k in range(d):
                 dis -= 2.0 * data[i, k] * vec[j, k]
@@ -208,9 +212,10 @@ def k_meanspp_init_step(
             nearest_dis_squared[i] = min(nearest_dis_squared[i], dis)
 
     chosen_idx = weighted_sample(nearest_dis_squared / np.sum(nearest_dis_squared))
-    vec[curr_step] = data[chosen_idx]
+    vec[curr_idx] = data[chosen_idx]
+    vec_squared[curr_idx] = 0
     for i in range(d):
-        vec_squared[curr_step] += float(vec[curr_step][i]) ** 2
+        vec_squared[curr_idx] += float(vec[curr_idx, i]) ** 2
 
 @numba.njit(parallel=True)
 def k_means_step(

@@ -2,10 +2,11 @@ from dataclasses import dataclass, field
 from typing import Callable
 import math
 
+import numpy as np
 from PIL import Image
 
 from .data_process import RawImageLoader, Img2VecDataloader
-from .k_means import KMeansStack
+from .k_means import KMeansStack, squared_distance_sum
 
 @dataclass
 class KMeansTrainConfig:
@@ -16,7 +17,6 @@ class KMeansTrainConfig:
     valid_batch_size: int = field(default=131072)   # batch size used when validating, this won't affect the result.
     catagories: int = field(default=256)    # all layers share the same number of catagories
     layers: int = field(default=16)         # layers for residual k-meanses
-    n_init: int = field(default=4)
     train_steps: int = field(default=500)
     valid_steps: int = field(default=50)
     alpha0: float = field(default=0.5)
@@ -48,17 +48,28 @@ class KMeansTrainer:
             img_processor=img_processor
         )
 
-        self.k_means_stack = KMeansStack(config.catagories, config.d_vector, config.n_init)
+        self.k_means_stack = KMeansStack(config.catagories, config.d_vector)
 
     def alpha_getter(self, step: int) -> float:
         return self.config.alpha0 * (0.1 + 0.9 * 0.5 * (math.cos(step * math.pi / self.config.train_steps) + 1))
 
+    def valid(self):
+        # temporally validation function moved from the original KMeansStack.valid_layer()
+        loss = 0.0
+        num_datas = 0
+        n_elements = 0
+        for _ in range(self.config.valid_steps):
+            data = self.dataloader.get()
+            num_datas += 1
+            n_elements += data.shape[0] * data.shape[1]
+            # squared distance to target as the loss
+            loss += np.sum((data - self.k_means_stack.fit_data(data)) ** 2)
+            print(f"\033[2K\rdatas: {num_datas}, mse_losses: {loss / n_elements}", end='')
+        print()
+
     def train(self):
         def datas():
             while True:
-                yield self.dataloader.get()
-        def valid_datas():
-            for _ in range(self.config.valid_steps):
                 yield self.dataloader.get()
 
         for l in range(self.config.layers):
@@ -72,6 +83,7 @@ class KMeansTrainer:
             self.dataloader.set_batch_size(self.config.train_batch_size)
             self.k_means_stack.train_layer(datas(), self.config.train_steps, self.alpha_getter)
 
+
             # validating
             self.dataloader.set_batch_size(self.config.valid_batch_size)
-            self.k_means_stack.valid_layer(valid_datas())
+            self.valid()
