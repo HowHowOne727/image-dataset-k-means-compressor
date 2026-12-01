@@ -9,10 +9,9 @@
 
 在 `data_process.py` 中的 `Img2VecDataloader` ，能夠讀取以一個 parquet 檔案所存放的圖片資料集，並且以串流的形式讀取，使用了 `ShuffleBuffer` ，提供串流讀取一點隨機性
 
-在 `k_means.py` 中使用 numpy 以及 numba 實作了 k-means。這裡的 k-means 是 mini-batch k-means，配合串流讀取的資料集，以避免記憶體不夠的問題。以及有個 `KMeansStack` ，提供階層式的 k-means 的包裝以及訓練邏輯
+在 `k_means.py` 中使用 numpy 以及 numba 實作了 k-means。這裡的 k-means 是 mini-batch k-means，並且使用 EMA 更新；配合串流讀取的資料集，以避免記憶體不夠的問題。以及有個 `KMeansStack` ，提供階層式的 k-means 的包裝以及訓練邏輯
 
 ## TODO
 - 將 k-means 訓練結果儲存/讀取到硬碟中的方式
 - 將轉換成向量的圖片轉回圖片的方式
 - 能視覺化展示壓縮前以及壓縮後的方式
-- 考慮將 mini-batch k-means 換成 e-means、或是相似的方法

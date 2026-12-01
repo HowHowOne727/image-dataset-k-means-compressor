@@ -9,10 +9,9 @@ It uses `pixel_unshuffle`, implemented in `img_transform.py`, to split images in
 
 `Img2VecDataloader` in `data_process.py` can read an image dataset stored in a single parquet file and read it in a streaming fashion. It uses a `ShuffleBuffer` to add a bit of randomness to the streaming reads.
 
-`k_means.py` implements k-means using numpy and numba. The k-means here is mini-batch k-means, which works with the streaming dataset to avoid running out of memory. There is also a `KMeansStack`, which provides a wrapper for hierarchical k-means along with the training logic.
+`k_means.py` implements k-means using numpy and numba. The k-means here is mini-batch k-means with EMA updating, which works with the streaming dataset to avoid running out of memory. There is also a `KMeansStack`, which provides a wrapper for hierarchical k-means along with the training logic.
 
 ## TODO
 - A way to save/load k-means training results to disk
 - A way to convert vectorized images back into images
 - A way to visualize the before and after compression
-- Consider replacing mini-batch k-means with e-means or a similar method
